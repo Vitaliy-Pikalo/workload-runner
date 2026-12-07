@@ -1,5 +1,7 @@
 # workload-runner
 
+[![Linux checks](https://github.com/Vitaliy-Pikalo/workload-runner/actions/workflows/ci.yml/badge.svg)](https://github.com/Vitaliy-Pikalo/workload-runner/actions/workflows/ci.yml)
+
 A C++20 Linux process runner, developed in small, working checkpoints.
 
 The first milestone launches a program directly, preserves its exit status, and
@@ -12,7 +14,15 @@ ingestion, storage, replication and recovery work.
 
 ## Build
 
-Use Linux (or Ubuntu in WSL), a C++20 compiler, CMake 3.20+, and Ninja:
+Use Linux (or Ubuntu in WSL), a C++20 compiler, CMake 3.20+, and Ninja.
+Python 3 is required for the CLI integration tests. On Ubuntu:
+
+```sh
+sudo apt-get update
+sudo apt-get install g++ cmake ninja-build python3
+```
+
+Build and test:
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
@@ -49,12 +59,28 @@ milestone is intended for controlled, terminating programs, not hostile code.
 
 ## Roadmap
 
-1. Process launch and exit status.
-2. Concurrent output capture with a retention limit per stream.
-3. CLI with structured results and execution regression tests.
-4. Timeouts and complete workload cleanup.
-5. cgroup v2 CPU, memory and process limits.
-6. Selected namespaces and explicit isolation tests.
+1. **Implemented:** process launch and exit status.
+2. **Implemented:** concurrent output capture with a retention limit per stream.
+3. **Implemented:** CLI with structured results and execution regression tests.
+4. **Next:** timeouts and complete workload cleanup.
+5. **Planned:** cgroup v2 CPU, memory and process limits.
+6. **Planned:** selected namespaces and explicit isolation tests.
 
 Only implemented features belong in usage examples. Milestone numbers describe
 scope, not a claim that later features already exist.
+
+## Explore and verify
+
+Start with the [checkpoint guide](docs/checkpoints.md) to read each small commit
+in order, then read the [execution contracts and boundaries](docs/design.md).
+The library tests cover process status, literal arguments, binary capture,
+multi-megabyte output, retention boundaries, descriptor lifetime, and closed
+standard streams. Ten Python integration tests check the public CLI and JSON.
+
+For the instrumented build used by CI:
+
+```sh
+cmake -S . -B build-sanitize -G Ninja -DCMAKE_BUILD_TYPE=Debug -DWORKLOAD_SANITIZERS=ON
+cmake --build build-sanitize
+ctest --test-dir build-sanitize --output-on-failure
+```
