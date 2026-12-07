@@ -31,4 +31,8 @@ if(BUILD_TESTING)
   target_link_libraries(process-tests PRIVATE workload)
   add_test(NAME process COMMAND process-tests $<TARGET_FILE:workload-fixture>)
   set_tests_properties(process PROPERTIES TIMEOUT 30)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_test.py
+           $<TARGET_FILE:workload-runner> $<TARGET_FILE:workload-fixture>)
+  set_tests_properties(cli PROPERTIES TIMEOUT 60)
 endif()
