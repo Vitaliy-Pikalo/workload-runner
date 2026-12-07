@@ -22,6 +22,9 @@ add_library(workload src/process.cpp)
 target_include_directories(workload PUBLIC include)
 target_compile_definitions(workload PRIVATE _GNU_SOURCE)
 
+add_executable(workload-runner src/main.cpp)
+target_link_libraries(workload-runner PRIVATE workload)
+
 if(BUILD_TESTING)
   add_executable(workload-fixture tests/fixture.cpp)
   add_executable(process-tests tests/process_tests.cpp)
