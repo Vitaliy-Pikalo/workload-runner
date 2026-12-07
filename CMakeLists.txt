@@ -17,3 +17,15 @@ if(WORKLOAD_SANITIZERS)
 endif()
 
 include(CTest)
+
+add_library(workload src/process.cpp)
+target_include_directories(workload PUBLIC include)
+target_compile_definitions(workload PRIVATE _GNU_SOURCE)
+
+if(BUILD_TESTING)
+  add_executable(workload-fixture tests/fixture.cpp)
+  add_executable(process-tests tests/process_tests.cpp)
+  target_link_libraries(process-tests PRIVATE workload)
+  add_test(NAME process COMMAND process-tests $<TARGET_FILE:workload-fixture>)
+  set_tests_properties(process PROPERTIES TIMEOUT 30)
+endif()
