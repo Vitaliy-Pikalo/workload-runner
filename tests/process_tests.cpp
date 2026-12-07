@@ -32,7 +32,26 @@ int main(int argc, char** argv) {
         try { workload::run({fixture, std::string("a\0b", 3)}); }
         catch (const std::invalid_argument&) { invalid = true; }
         require(invalid, "embedded NUL rejected");
-        std::cout << "9 execution checks passed\n";
+        const auto binary = workload::run({fixture, "binary"});
+        require(binary.out.data == std::string("a\0b\xff", 4), "binary stdout preserved");
+        require(binary.err.data == "error\n", "stderr separate");
+        const auto args = workload::run({fixture, "args", "a b", "", "$(echo bad)", "*"});
+        require(args.out.data == "3:a b0:11:$(echo bad)1:*", "arguments must remain literal");
+
+        constexpr std::size_t emitted = 3 * 1024 * 1024;
+        const auto flood = workload::run({fixture, "flood", std::to_string(emitted)}, {12345});
+        require(flood.exit_code == 0, "heavy output child finishes");
+        require(flood.out.data == std::string(12345, 'O'), "stdout retention prefix");
+        require(flood.err.data == std::string(12345, 'E'), "stderr retention prefix");
+        require(flood.out.bytes_seen == emitted && flood.err.bytes_seen == emitted, "drain all output");
+        require(flood.out.truncated && flood.err.truncated, "truncation flags");
+        const auto zero = workload::run({fixture, "flood", "9000"}, {0});
+        require(zero.out.data.empty() && zero.err.data.empty(), "zero limit retains nothing");
+        require(zero.out.bytes_seen == 9000 && zero.err.bytes_seen == 9000, "zero limit still drains");
+        require(zero.out.truncated && zero.err.truncated, "zero limit reports truncation");
+        const auto exact = workload::run({fixture, "flood", "32"}, {32});
+        require(!exact.out.truncated && !exact.err.truncated, "exact limit is not truncated");
+        std::cout << "21 execution and capture checks passed\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

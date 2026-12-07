@@ -1,9 +1,12 @@
 #include "workload/process.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
 #include <spawn.h>
+#include <poll.h>
 #include <stdexcept>
 #include <system_error>
 #include <sys/wait.h>
@@ -17,6 +20,46 @@ namespace {
 void check(int error, const char* operation) {
     if (error != 0) throw std::system_error(error, std::generic_category(), operation);
 }
+
+class Fd {
+public:
+    explicit Fd(int descriptor = -1) : value(descriptor) {}
+    ~Fd() { reset(); }
+    Fd(const Fd&) = delete;
+    Fd& operator=(const Fd&) = delete;
+    int get() const { return value; }
+    void reset(int descriptor = -1) {
+        // Linux releases the fd even if close reports EINTR: do not retry.
+        if (value >= 0) close(value);
+        value = descriptor;
+    }
+private:
+    int value;
+};
+
+struct Pipe {
+    Fd reader;
+    Fd writer;
+    Pipe() {
+        int descriptors[2];
+        if (pipe2(descriptors, O_CLOEXEC) < 0) check(errno, "pipe2");
+        reader.reset(descriptors[0]);
+        writer.reset(descriptors[1]);
+        // Keep internal descriptors away from 0/1/2 even if the caller closed
+        // its standard streams. This makes spawn dup/close ordering unambiguous.
+        for (Fd* fd : {&reader, &writer}) {
+            if (fd->get() < 3) {
+                const int replacement = fcntl(fd->get(), F_DUPFD_CLOEXEC, 3);
+                if (replacement < 0) check(errno, "duplicate pipe fd");
+                fd->reset(replacement);
+            }
+        }
+        const int flags = fcntl(reader.get(), F_GETFL);
+        if (flags < 0 || fcntl(reader.get(), F_SETFL, flags | O_NONBLOCK) < 0)
+            check(errno, "nonblocking pipe reader");
+        // The write end remains blocking for normal child stdout semantics.
+    }
+};
 
 class Actions {
 public:
@@ -50,9 +93,33 @@ private:
     pid_t pid;
 };
 
+void drain(Fd& fd, Capture& capture, std::size_t limit) {
+    std::array<char, 8192> buffer{};
+    // Bound work per turn so a constantly busy stream cannot starve the other.
+    for (int batch = 0; batch < 16; ++batch) {
+        const auto count = read(fd.get(), buffer.data(), buffer.size());
+        if (count > 0) {
+            const auto size = static_cast<std::size_t>(count);
+            capture.bytes_seen += static_cast<std::uint64_t>(size);
+            const auto retained = std::min(size, limit - capture.data.size());
+            capture.data.append(buffer.data(), retained);
+            capture.truncated = capture.truncated || retained < size;
+        } else if (count == 0) {
+            fd.reset();
+            return;
+        } else if (errno == EINTR) {
+            continue;
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return;
+        } else {
+            check(errno, "read child output");
+        }
+    }
+}
+
 } // namespace
 
-Result run(const std::vector<std::string>& argv) {
+Result run(const std::vector<std::string>& argv, Options options) {
     if (argv.empty() || argv.front().empty()) throw std::invalid_argument("command is empty");
     std::vector<char*> args;
     args.reserve(argv.size() + 1);
@@ -62,14 +129,32 @@ Result run(const std::vector<std::string>& argv) {
     }
     args.push_back(nullptr);
 
+    Pipe out, err;
     Actions actions;
     check(posix_spawn_file_actions_addopen(&actions.value, STDIN_FILENO,
                                          "/dev/null", O_RDONLY, 0), "redirect stdin");
+    check(posix_spawn_file_actions_adddup2(&actions.value, out.writer.get(), STDOUT_FILENO), "redirect stdout");
+    check(posix_spawn_file_actions_adddup2(&actions.value, err.writer.get(), STDERR_FILENO), "redirect stderr");
+    for (const int fd : {out.reader.get(), out.writer.get(), err.reader.get(), err.writer.get()})
+        check(posix_spawn_file_actions_addclose(&actions.value, fd), "close child pipe fd");
     pid_t pid = -1;
     check(posix_spawnp(&pid, args.front(), &actions.value, nullptr, args.data(), environ), "spawn");
     Child child(pid);
-    const int status = child.wait();
+    out.writer.reset();
+    err.writer.reset();
     Result result;
+    while (out.reader.get() >= 0 || err.reader.get() >= 0) {
+        pollfd fds[2] = {{out.reader.get(), POLLIN, 0}, {err.reader.get(), POLLIN, 0}};
+        int ready;
+        do { ready = poll(fds, 2, -1); } while (ready < 0 && errno == EINTR);
+        if (ready < 0) check(errno, "poll child output");
+        for (const auto& fd : fds) {
+            if ((fd.revents & POLLNVAL) != 0) check(EBADF, "invalid output fd");
+        }
+        if (fds[0].revents != 0) drain(out.reader, result.out, options.output_limit);
+        if (fds[1].revents != 0) drain(err.reader, result.err, options.output_limit);
+    }
+    const int status = child.wait();
     if (WIFEXITED(status)) result.exit_code = WEXITSTATUS(status);
     else if (WIFSIGNALED(status)) result.signal = WTERMSIG(status);
     else throw std::runtime_error("unexpected child wait status");

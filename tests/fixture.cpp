@@ -1,7 +1,18 @@
 #include <csignal>
+#include <cerrno>
 #include <cstdlib>
 #include <string>
 #include <unistd.h>
+
+void write_all(int fd, const std::string& data) {
+    std::size_t offset = 0;
+    while (offset < data.size()) {
+        const auto count = write(fd, data.data() + offset, data.size() - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) std::exit(5);
+        offset += static_cast<std::size_t>(count);
+    }
+}
 
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
@@ -11,6 +22,28 @@ int main(int argc, char** argv) {
     if (mode == "stdin") {
         char byte;
         return read(STDIN_FILENO, &byte, 1) == 0 ? 0 : 4;
+    }
+    if (mode == "flood" && argc == 3) {
+        std::size_t remaining = std::stoull(argv[2]);
+        while (remaining > 0) {
+            const auto size = std::min(remaining, std::size_t{4096});
+            write_all(STDOUT_FILENO, std::string(size, 'O'));
+            write_all(STDERR_FILENO, std::string(size, 'E'));
+            remaining -= size;
+        }
+        return 0;
+    }
+    if (mode == "binary") {
+        write_all(STDOUT_FILENO, std::string("a\0b\xff", 4));
+        write_all(STDERR_FILENO, "error\n");
+        return 0;
+    }
+    if (mode == "args") {
+        for (int i = 2; i < argc; ++i) {
+            const std::string arg = argv[i];
+            write_all(STDOUT_FILENO, std::to_string(arg.size()) + ":" + arg);
+        }
+        return 0;
     }
     return 2;
 }
