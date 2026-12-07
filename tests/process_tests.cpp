@@ -2,9 +2,12 @@
 
 #include <cerrno>
 #include <csignal>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <system_error>
+#include <sys/wait.h>
+#include <unistd.h>
 
 void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -51,7 +54,39 @@ int main(int argc, char** argv) {
         require(zero.out.truncated && zero.err.truncated, "zero limit reports truncation");
         const auto exact = workload::run({fixture, "flood", "32"}, {32});
         require(!exact.out.truncated && !exact.err.truncated, "exact limit is not truncated");
-        std::cout << "21 execution and capture checks passed\n";
+
+        const auto fd_count = [] {
+            std::size_t count = 0;
+            for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator("/proc/self/fd"))
+                ++count;
+            return count;
+        };
+        const auto before = fd_count();
+        for (int i = 0; i < 30; ++i) {
+            require(workload::run({fixture, "binary"}).exit_code == 0, "repeated execution");
+            try { workload::run({"/workload-runner-nonexistent-command"}); }
+            catch (const std::system_error&) {}
+        }
+        require(fd_count() == before, "descriptors leaked across launch/capture failures or success");
+
+        // Exercise pipe descriptors being allocated as 0/1/2 in a disposable
+        // subprocess, leaving the test harness's standard streams untouched.
+        const pid_t probe = fork();
+        require(probe >= 0, "fork closed-fd probe");
+        if (probe == 0) {
+            close(0); close(1); close(2);
+            try {
+                const auto result = workload::run({fixture, "binary"});
+                _exit(result.exit_code == 0 && result.out.data == std::string("a\0b\xff", 4)
+                      && result.err.data == "error\n" ? 0 : 1);
+            } catch (...) { _exit(2); }
+        }
+        int probe_status = 0;
+        pid_t waited;
+        do { waited = waitpid(probe, &probe_status, 0); } while (waited < 0 && errno == EINTR);
+        require(waited == probe && WIFEXITED(probe_status) && WEXITSTATUS(probe_status) == 0,
+                "capture with closed standard descriptors");
+        std::cout << "Execution, capture, descriptor lifetime and closed-stdio checks passed\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
