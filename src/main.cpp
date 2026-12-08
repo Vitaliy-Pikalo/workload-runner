@@ -28,11 +28,14 @@ std::string base64(std::string_view input) {
 }
 
 void usage(std::ostream& out) {
-    out << "Usage: workload-runner [--output-limit BYTES] -- PROGRAM [ARG ...]\n"
+    out << "Usage: workload-runner [--output-limit BYTES] [--timeout-ms MS]\n"
+        << "       [--grace-ms MS] [--drain-ms MS] -- PROGRAM [ARG ...]\n"
         << "Run PROGRAM directly and emit one JSON result. stdin is /dev/null.\n"
         << "Output is base64-encoded to preserve arbitrary bytes. Retain a prefix\n"
         << "of each stream (default 65536 bytes, max 67108864); drain excess.\n"
-        << "No timeout, process-tree cleanup or isolation is implemented yet.\n";
+        << "Timeout 0 disables the deadline; grace/drain default to 100 ms.\n"
+        << "Durations must be integers from 0 to 86400000 ms. Timeout exits 124.\n"
+        << "Cleanup covers the workload process group; this is not isolation.\n";
 }
 
 void print_capture(const workload::Capture& capture) {
@@ -52,15 +55,22 @@ int main(int argc, char** argv) {
         while (i < argc && std::string_view(argv[i]) != "--") {
             const std::string_view arg = argv[i++];
             if (arg == "--help" && argc == 2) { usage(std::cout); return 0; }
-            if (arg != "--output-limit" || i == argc)
-                throw std::invalid_argument("expected --output-limit BYTES or -- PROGRAM");
+            if ((arg != "--output-limit" && arg != "--timeout-ms" && arg != "--grace-ms"
+                 && arg != "--drain-ms") || i == argc)
+                throw std::invalid_argument("expected a runner option with an integer or -- PROGRAM");
             const std::string_view value = argv[i++];
             std::size_t limit = 0;
             const auto parsed = std::from_chars(value.data(), value.data() + value.size(), limit);
             if (value.empty() || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()
-                || limit > max_limit)
-                throw std::invalid_argument("output limit must be an integer from 0 to 67108864");
-            options.output_limit = limit;
+                || limit > (arg == "--output-limit" ? max_limit : std::size_t{86400000}))
+                throw std::invalid_argument("runner option is outside its documented integer range");
+            if (arg == "--output-limit") options.output_limit = limit;
+            else {
+                const std::chrono::milliseconds duration(static_cast<std::int64_t>(limit));
+                if (arg == "--timeout-ms") options.timeout = duration;
+                else if (arg == "--grace-ms") options.termination_grace = duration;
+                else options.drain_timeout = duration;
+            }
         }
         if (i == argc || ++i == argc) throw std::invalid_argument("missing -- PROGRAM");
         for (; i < argc; ++i) command.emplace_back(argv[i]);
@@ -80,13 +90,18 @@ int main(int argc, char** argv) {
         std::cout << ",\"signal\":";
         if (result.signal != 0) std::cout << result.signal;
         else std::cout << "null";
-        std::cout << ",\"stdout\":";
+        std::cout << ",\"timed_out\":" << (result.timed_out ? "true" : "false")
+                  << ",\"timeout_escalated\":" << (result.timeout_escalated ? "true" : "false")
+                  << ",\"output_complete\":" << (result.output_complete ? "true" : "false")
+                  << ",\"elapsed_ms\":" << result.elapsed.count()
+                  << ",\"stdout\":";
         print_capture(result.out);
         std::cout << ",\"stderr\":";
         print_capture(result.err);
         std::cout << "}\n";
         std::cout.flush();
         if (!std::cout) return 125;
+        if (result.timed_out) return 124;
         return result.signal != 0 ? std::min(255, 128 + result.signal) : result.exit_code;
     } catch (const std::exception& error) {
         std::cerr << "workload-runner: " << error.what() << '\n';

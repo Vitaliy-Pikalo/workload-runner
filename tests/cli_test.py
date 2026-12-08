@@ -27,6 +27,48 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result["status"], "exited")
         self.assertEqual(result["exit_code"], 42)
         self.assertIsNone(result["signal"])
+        self.assertFalse(result["timed_out"])
+        self.assertTrue(result["output_complete"])
+
+    def test_timeout_and_voluntary_124_are_distinct(self):
+        process = invoke("--timeout-ms", "150", "--grace-ms", "50", "--", FIXTURE, "ignore-term")
+        self.assertEqual(process.returncode, 124)
+        result = self.result(process)
+        self.assertTrue(result["timed_out"])
+        self.assertTrue(result["timeout_escalated"])
+        self.assertEqual(result["signal"], signal.SIGKILL)
+        self.assertGreaterEqual(result["elapsed_ms"], 200)
+        self.assertLess(result["elapsed_ms"], 3000)
+        self.assertEqual(base64.b64decode(result["stdout"]["data"]), b"ready\n")
+        voluntary = invoke("--", FIXTURE, "exit", "124")
+        self.assertEqual(voluntary.returncode, 124)
+        self.assertFalse(self.result(voluntary)["timed_out"])
+
+    def test_successful_term_handler_still_reports_timeout(self):
+        process = invoke("--timeout-ms", "150", "--", FIXTURE, "handle-term")
+        self.assertEqual(process.returncode, 124)
+        result = self.result(process)
+        self.assertEqual(result["exit_code"], 0)
+        self.assertTrue(result["timed_out"])
+
+    def test_zero_timeout_is_disabled(self):
+        process = invoke("--timeout-ms", "0", "--", FIXTURE, "sleep", "30")
+        self.assertEqual(process.returncode, 0)
+        self.assertFalse(self.result(process)["timed_out"])
+
+    def test_zero_grace_is_immediate_escalation(self):
+        process = invoke("--timeout-ms", "150", "--grace-ms", "0", "--", FIXTURE, "ignore-term")
+        self.assertEqual(process.returncode, 124)
+        self.assertEqual(self.result(process)["signal"], signal.SIGKILL)
+
+    def test_duration_validation(self):
+        for option in ("--timeout-ms", "--grace-ms", "--drain-ms"):
+            for value in ("-1", "+1", "", "1ms", "86400001", "99999999999999999999999"):
+                with self.subTest(option=option, value=value):
+                    process = invoke(option, value, "--", FIXTURE, "exit", "0")
+                    self.assertEqual(process.returncode, 2)
+                    self.assertEqual(process.stdout, b"")
+            self.assertEqual(invoke(option, "86400000", "--", FIXTURE, "exit", "0").returncode, 0)
 
     def test_signal(self):
         process = invoke("--", FIXTURE, "signal")
