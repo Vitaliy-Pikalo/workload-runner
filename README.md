@@ -4,9 +4,10 @@
 
 A C++20 Linux process runner, developed in small, working checkpoints.
 
-The first milestone launches a program directly, preserves its exit status, and
-captures stdout and stderr with bounded retained output. Later milestones will
-add deadlines, descendant cleanup, resource limits and selected isolation.
+Launch a program directly, preserve its exit status, and capture stdout and stderr
+with bounded retained output. Optional monotonic deadlines terminate the workload
+process group with TERM followed by KILL. Resource limits and selected isolation
+are planned for later milestones.
 
 This is separate from compute-job-ledger: the ledger assigns and records work;
 this project executes it. It is also separate from market-data-platform's
@@ -14,7 +15,7 @@ ingestion, storage, replication and recovery work.
 
 ## Build
 
-Use Linux (or Ubuntu in WSL), a C++20 compiler, CMake 3.20+, and Ninja.
+Use Linux 5.3+ (or a suitable Ubuntu WSL kernel), a C++20 compiler, CMake 3.20+, and Ninja.
 Python 3 is required for the CLI integration tests. On Ubuntu:
 
 ```sh
@@ -35,6 +36,7 @@ ctest --test-dir build --output-on-failure
 ```sh
 ./build/workload-runner -- /usr/bin/printf 'hello\n'
 ./build/workload-runner --output-limit 1024 -- /usr/bin/printf '%s' 'literal argument'
+./build/workload-runner --timeout-ms 500 --grace-ms 100 -- /usr/bin/sleep 5
 ```
 
 The CLI emits a JSON result with termination status and separate stdout/stderr
@@ -43,27 +45,54 @@ For example, `hello\n` is `aGVsbG8K`. Each stream reports bytes seen, bytes
 retained and whether the retained prefix was truncated. The limit is per stream,
 not combined. Its default is 64 KiB; the CLI permits 0 through 64 MiB.
 
-The CLI returns the child's exit code, or `128 + signal` (capped at 255) for a
-signal. Usage errors return 2; runner failures return 125 and print diagnostics
+The CLI returns 124 when its execution deadline expires. Otherwise it returns
+the child's exit code, or `128 + signal` (capped at 255) for a signal.
+Usage errors return 2; runner failures return 125 and print diagnostics
 on stderr without a result. A child can also exit 2 or 125: successful execution
 is distinguished by the JSON result. A missing executable is a runner failure;
 a successfully launched program exiting 127 produces a normal result.
+
+Timeout results still include the child's eventual exit or signal. A program
+handling TERM and exiting zero still has `timed_out: true` and CLI status 124.
+A program voluntarily exiting 124 has `timed_out: false`. `timeout_escalated`
+records that the timeout policy sent group KILL after grace, even if the direct
+child had already exited. `elapsed_ms` measures time from successful spawn through
+capture and direct-child reaping; executable loading during spawn is excluded.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--timeout-ms` | `0` | Execution budget; zero disables it. |
+| `--grace-ms` | `100` | Time between timeout TERM and group KILL. |
+| `--drain-ms` | `100` | Capture budget after group KILL. |
+
+Durations accept integer milliseconds from 0 through 86,400,000. Grace is always
+honored on timeout: a descendant may ignore TERM after its parent exits. On normal
+direct-child exit, remaining group members receive KILL immediately. Background
+processes are not retained as a workload result.
 
 Programs are executed without an implicit shell. Arguments after `--` are passed
 literally. The child inherits the working directory and environment, and receives
 EOF on stdin. Invoke a shell explicitly only when that is the workload you want.
 
-There is no timeout or descendant cleanup yet. A nonterminating child or a
-descendant keeping an output pipe open can keep the runner waiting. This first
-milestone is intended for controlled, terminating programs, not hostile code.
+`output_complete` means both capture pipes reached EOF. If a pipe stays open beyond
+the drain budget, capture stops and this flag is false. That differs from retention
+truncation: a stream can be fully drained but retain only its configured prefix.
+
+Cleanup covers the owned process group. Descendants that create a new session or
+otherwise leave that group can escape cleanup; the escaped-holder regression test
+demonstrates this boundary and cleans up its own fixture. The runner reaps its
+direct child, while orphaned descendants are reaped by their OS/subreaper parent.
+There are no resource limits or namespace isolation yet, and this is not a security
+sandbox. Kernel scheduling and uninterruptible I/O can delay termination, so the
+budgets are not hard real-time guarantees. See [the design](docs/design.md).
 
 ## Roadmap
 
 1. **Implemented:** process launch and exit status.
 2. **Implemented:** concurrent output capture with a retention limit per stream.
 3. **Implemented:** CLI with structured results and execution regression tests.
-4. **Next:** timeouts and complete workload cleanup.
-5. **Planned:** cgroup v2 CPU, memory and process limits.
+4. **Implemented:** timeouts, process-group cleanup and bounded post-kill capture.
+5. **Next:** cgroup v2 CPU, memory and process limits, starting with delegation requirements.
 6. **Planned:** selected namespaces and explicit isolation tests.
 
 Only implemented features belong in usage examples. Milestone numbers describe
@@ -75,7 +104,9 @@ Start with the [checkpoint guide](docs/checkpoints.md) to read each small commit
 in order, then read the [execution contracts and boundaries](docs/design.md).
 The library tests cover process status, literal arguments, binary capture,
 multi-megabyte output, retention boundaries, descriptor lifetime, and closed
-standard streams. Ten Python integration tests check the public CLI and JSON.
+standard streams. Fifteen Python integration tests check the public CLI and JSON;
+the timeout suite checks descendants, escaped sessions, busy output and EINTR.
+For the new feature's full explanation, read the [timeout walkthrough](docs/timeouts.md).
 
 For the instrumented build used by CI:
 

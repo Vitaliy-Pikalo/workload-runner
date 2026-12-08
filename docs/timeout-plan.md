@@ -1,15 +1,16 @@
 # Timeout and process-group cleanup contract
 
-This document defines the next implementation milestone. It is a plan until the
-README and checkpoint guide identify the corresponding implemented behavior.
+This acceptance contract is implemented by the timeout milestone. See the
+checkpoint guide for the code revisions and `timeouts.md` for the walkthrough.
 
 ## Deadline
 
 - Use a monotonic clock. Start the execution budget immediately after successful
   spawn; process setup and executable loading inside spawn are outside the budget.
 - Zero timeout means disabled. Negative or excessive durations are invalid.
-- Completion requires observing direct-child exit and finishing capture. If that
-  condition is observed before evaluating expiry in the same loop, completion wins.
+- The execution deadline applies until direct-child exit is observed. If exit is
+  observed before evaluating expiry in the same loop, normal exit wins. Remaining
+  capture and cleanup then use their separate drain budget.
 - Mark a timeout independently of the eventual exit status: a SIGTERM handler may
   exit zero after the deadline. CLI timeout exit status will be 124, with a JSON
   result identifying the cause. A child voluntarily exiting 124 is distinguished
