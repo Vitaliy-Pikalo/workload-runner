@@ -39,6 +39,29 @@ int main(int argc, char** argv) {
         require(waitpid(descendant, &descendant_status, 0) == descendant
                     && WIFSIGNALED(descendant_status) && WTERMSIG(descendant_status) == SIGKILL,
                 "remaining process-group member killed and adopted by test harness");
+        workload::Options deadline;
+        deadline.timeout = std::chrono::milliseconds(150);
+        deadline.termination_grace = std::chrono::milliseconds(50);
+        const auto normal = workload::run({fixture, "exit", "0"}, deadline);
+        require(!normal.timed_out && normal.output_complete, "short command completes before deadline");
+        const auto sleeper = workload::run({fixture, "sleep", "5000"}, deadline);
+        require(sleeper.timed_out && sleeper.signal == SIGTERM, "sleeping child times out");
+        const auto stubborn = workload::run({fixture, "ignore-term"}, deadline);
+        require(stubborn.timed_out && stubborn.timeout_escalated && stubborn.signal == SIGKILL,
+                "ignored TERM escalates to KILL");
+        require(stubborn.out.data == "ready\n" && stubborn.output_complete, "timeout preserves captured output");
+        require(stubborn.elapsed >= deadline.timeout + deadline.termination_grace
+                    && stubborn.elapsed < std::chrono::seconds(3), "deadline and grace timing");
+        const auto graceful = workload::run({fixture, "handle-term"}, deadline);
+        require(graceful.timed_out && graceful.exit_code == 0, "timeout is independent of exit zero");
+        const auto silent = workload::run({fixture, "silent-sleep"}, deadline);
+        require(silent.timed_out && silent.signal == SIGTERM, "closed output pipes do not disable deadline");
+        auto bad_deadline = deadline;
+        bad_deadline.timeout = std::chrono::milliseconds(-1);
+        bool invalid_deadline = false;
+        try { workload::run({fixture, "exit", "0"}, bad_deadline); }
+        catch (const std::invalid_argument&) { invalid_deadline = true; }
+        require(invalid_deadline, "negative deadline rejected");
         bool launch_failed = false;
         try { workload::run({"/workload-runner-nonexistent-command"}); }
         catch (const std::system_error& e) { launch_failed = e.code().value() == ENOENT; }

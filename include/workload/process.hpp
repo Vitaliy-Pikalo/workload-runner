@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -16,12 +17,20 @@ struct Capture {
 struct Options {
     // Prefix retained independently for stdout and stderr. Excess is drained.
     std::size_t output_limit = 64 * 1024;
+    // Zero timeout disables the execution deadline. All durations: 0..24 hours.
+    std::chrono::milliseconds timeout{0};
+    std::chrono::milliseconds termination_grace{100};
+    std::chrono::milliseconds drain_timeout{100};
 };
 
 struct Result {
     // Exactly one of exit_code and signal is populated (the other is -1/0).
     int exit_code = -1;
     int signal = 0;
+    bool timed_out = false;
+    bool timeout_escalated = false;
+    bool output_complete = true;
+    std::chrono::milliseconds elapsed{0};
     Capture out;
     Capture err;
 };

@@ -2,6 +2,8 @@
 #include <csignal>
 #include <cerrno>
 #include <cstdlib>
+#include <chrono>
+#include <thread>
 #include <string>
 #include <unistd.h>
 
@@ -15,11 +17,25 @@ void write_all(int fd, const std::string& data) {
     }
 }
 
+void finish_on_term(int) { _exit(0); }
+
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
     const std::string mode = argv[1];
     if (mode == "exit" && argc == 3) return std::stoi(argv[2]);
     if (mode == "signal") { std::raise(SIGTERM); return 3; }
+    if (mode == "sleep" && argc == 3) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::stoll(argv[2])));
+        return 0;
+    }
+    if (mode == "ignore-term" || mode == "handle-term" || mode == "silent-sleep") {
+        alarm(10);
+        if (mode == "ignore-term") std::signal(SIGTERM, SIG_IGN);
+        if (mode == "handle-term") std::signal(SIGTERM, finish_on_term);
+        if (mode == "silent-sleep") { close(1); close(2); }
+        else write_all(STDOUT_FILENO, "ready\n");
+        for (;;) pause();
+    }
     if (mode == "group") {
         write_all(STDOUT_FILENO, std::to_string(getpid()) + ":" + std::to_string(getpgrp()));
         return 0;

@@ -4,6 +4,8 @@
 #include <array>
 #include <cerrno>
 #include <csignal>
+#include <chrono>
+#include <limits>
 #include <fcntl.h>
 #include <spawn.h>
 #include <poll.h>
@@ -137,6 +139,10 @@ void drain(Fd& fd, Capture& capture, std::size_t limit) {
 
 Result run(const std::vector<std::string>& argv, Options options) {
     if (argv.empty() || argv.front().empty()) throw std::invalid_argument("command is empty");
+    for (const auto duration : {options.timeout, options.termination_grace, options.drain_timeout}) {
+        if (duration < std::chrono::milliseconds::zero() || duration > std::chrono::hours(24))
+            throw std::invalid_argument("durations must be between zero and 24 hours");
+    }
     std::vector<char*> args;
     args.reserve(argv.size() + 1);
     for (const auto& arg : argv) {
@@ -158,6 +164,8 @@ Result run(const std::vector<std::string>& argv, Options options) {
     check(posix_spawnattr_setflags(&attributes.value, POSIX_SPAWN_SETPGROUP), "set spawn flags");
     pid_t pid = -1;
     check(posix_spawnp(&pid, args.front(), &actions.value, &attributes.value, args.data(), environ), "spawn");
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
     Child child(pid);
     const int descriptor = static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
     if (descriptor < 0) check(errno, "pidfd_open (requires Linux 5.3+)");
@@ -166,11 +174,54 @@ Result run(const std::vector<std::string>& argv, Options options) {
     err.writer.reset();
     Result result;
     bool exited = false;
-    while (!exited || out.reader.get() >= 0 || err.reader.get() >= 0) {
+    enum class Phase { running, terminating, killing };
+    auto phase = Phase::running;
+    const auto execution_deadline = started + options.timeout;
+    auto phase_deadline = started;
+    for (;;) {
+        const auto now = Clock::now();
+        if (phase == Phase::running) {
+            if (exited) {
+                child.signal_group(SIGKILL);
+                phase = Phase::killing;
+                phase_deadline = now + options.drain_timeout;
+            } else if (options.timeout.count() != 0 && now >= execution_deadline) {
+                result.timed_out = true;
+                child.signal_group(SIGTERM);
+                phase = Phase::terminating;
+                phase_deadline = now + options.termination_grace;
+            }
+        }
+        if (phase == Phase::terminating && now >= phase_deadline) {
+            // Always escalate the group, even if its original parent exited
+            // during grace. A descendant may still be running with closed pipes.
+            child.signal_group(SIGKILL);
+            result.timeout_escalated = true;
+            phase = Phase::killing;
+            phase_deadline = now + options.drain_timeout;
+        }
+        bool pipes_open = out.reader.get() >= 0 || err.reader.get() >= 0;
+        if (phase == Phase::killing && pipes_open && now >= phase_deadline) {
+            result.output_complete = false;
+            out.reader.reset();
+            err.reader.reset();
+            pipes_open = false;
+        }
+        if (phase == Phase::killing && exited && !pipes_open) break;
+
+        int wait_ms = -1;
+        if ((phase == Phase::running && options.timeout.count() != 0)
+            || phase == Phase::terminating || (phase == Phase::killing && pipes_open)) {
+            const auto deadline = phase == Phase::running ? execution_deadline : phase_deadline;
+            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+            wait_ms = static_cast<int>(std::clamp<std::int64_t>(remaining, 0, std::numeric_limits<int>::max()));
+        }
         pollfd fds[3] = {{out.reader.get(), POLLIN, 0}, {err.reader.get(), POLLIN, 0},
                          {exited_fd.get(), POLLIN, 0}};
-        int ready;
-        do { ready = poll(fds, 3, -1); } while (ready < 0 && errno == EINTR);
+        const int ready = poll(fds, 3, wait_ms);
+        // Return to the state machine to recalculate remaining time after every
+        // interrupt; repeatedly restarting a full relative timeout would drift.
+        if (ready < 0 && errno == EINTR) continue;
         if (ready < 0) check(errno, "poll child output");
         for (const auto& fd : fds) {
             if ((fd.revents & POLLNVAL) != 0) check(EBADF, "invalid output fd");
@@ -182,10 +233,10 @@ Result run(const std::vector<std::string>& argv, Options options) {
             // direct child as a zombie pins its PID while we signal its group.
             exited = true;
             exited_fd.reset();
-            child.signal_group(SIGKILL);
         }
     }
     const int status = child.wait();
+    result.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
     if (WIFEXITED(status)) result.exit_code = WEXITSTATUS(status);
     else if (WIFSIGNALED(status)) result.signal = WTERMSIG(status);
     else throw std::runtime_error("unexpected child wait status");
