@@ -161,7 +161,14 @@ Result run(const std::vector<std::string>& argv, Options options) {
         check(posix_spawn_file_actions_addclose(&actions.value, fd), "close child pipe fd");
     Attributes attributes;
     check(posix_spawnattr_setpgroup(&attributes.value, 0), "set workload group");
-    check(posix_spawnattr_setflags(&attributes.value, POSIX_SPAWN_SETPGROUP), "set spawn flags");
+    sigset_t mask, defaults;
+    sigemptyset(&mask);
+    sigemptyset(&defaults);
+    for (int signal : {SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGPIPE}) sigaddset(&defaults, signal);
+    check(posix_spawnattr_setsigmask(&attributes.value, &mask), "set child signal mask");
+    check(posix_spawnattr_setsigdefault(&attributes.value, &defaults), "set child signal defaults");
+    check(posix_spawnattr_setflags(&attributes.value, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK
+                                  | POSIX_SPAWN_SETSIGDEF), "set spawn flags");
     pid_t pid = -1;
     check(posix_spawnp(&pid, args.front(), &actions.value, &attributes.value, args.data(), environ), "spawn");
     using Clock = std::chrono::steady_clock;

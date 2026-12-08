@@ -56,6 +56,23 @@ int main(int argc, char** argv) {
         require(graceful.timed_out && graceful.exit_code == 0, "timeout is independent of exit zero");
         const auto silent = workload::run({fixture, "silent-sleep"}, deadline);
         require(silent.timed_out && silent.signal == SIGTERM, "closed output pipes do not disable deadline");
+        struct sigaction ignored{}, saved_action{}, observed_action{};
+        ignored.sa_handler = SIG_IGN;
+        sigemptyset(&ignored.sa_mask);
+        sigset_t blocked, saved_mask, observed_mask;
+        sigemptyset(&blocked);
+        sigaddset(&blocked, SIGTERM);
+        require(sigaction(SIGTERM, &ignored, &saved_action) == 0, "ignore TERM in test parent");
+        require(sigprocmask(SIG_BLOCK, &blocked, &saved_mask) == 0, "block TERM in test parent");
+        const auto inherited = workload::run({fixture, "sleep", "5000"}, deadline);
+        sigaction(SIGTERM, nullptr, &observed_action);
+        sigprocmask(SIG_SETMASK, nullptr, &observed_mask);
+        sigaction(SIGTERM, &saved_action, nullptr);
+        sigprocmask(SIG_SETMASK, &saved_mask, nullptr);
+        require(inherited.timed_out && inherited.signal == SIGTERM,
+                "child must start with unblocked default TERM despite parent policy");
+        require(observed_action.sa_handler == SIG_IGN && sigismember(&observed_mask, SIGTERM) == 1,
+                "spawn attributes must preserve parent signal policy");
         auto bad_deadline = deadline;
         bad_deadline.timeout = std::chrono::milliseconds(-1);
         bool invalid_deadline = false;
