@@ -35,4 +35,8 @@ if(BUILD_TESTING)
   add_test(NAME cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_test.py
            $<TARGET_FILE:workload-runner> $<TARGET_FILE:workload-fixture>)
   set_tests_properties(cli PROPERTIES TIMEOUT 60)
+  add_executable(timeout-tests tests/timeout_tests.cpp)
+  target_link_libraries(timeout-tests PRIVATE workload)
+  add_test(NAME timeout COMMAND timeout-tests $<TARGET_FILE:workload-fixture>)
+  set_tests_properties(timeout PROPERTIES TIMEOUT 30)
 endif()

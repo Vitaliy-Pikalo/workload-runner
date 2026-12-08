@@ -28,10 +28,14 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(std::stoll(argv[2])));
         return 0;
     }
-    if (mode == "ignore-term" || mode == "handle-term" || mode == "silent-sleep") {
+    if (mode == "ignore-term" || mode == "handle-term" || mode == "silent-sleep" || mode == "busy-output") {
         alarm(10);
         if (mode == "ignore-term") std::signal(SIGTERM, SIG_IGN);
         if (mode == "handle-term") std::signal(SIGTERM, finish_on_term);
+        if (mode == "busy-output") {
+            std::signal(SIGTERM, SIG_IGN);
+            for (;;) write_all(STDOUT_FILENO, std::string(8192, 'B'));
+        }
         if (mode == "silent-sleep") { close(1); close(2); }
         else write_all(STDOUT_FILENO, "ready\n");
         for (;;) pause();
@@ -40,7 +44,10 @@ int main(int argc, char** argv) {
         write_all(STDOUT_FILENO, std::to_string(getpid()) + ":" + std::to_string(getpgrp()));
         return 0;
     }
-    if (mode == "fork-holder") {
+    if (mode == "fork-holder" || mode == "fork-stubborn" || mode == "fork-detached" || mode == "fork-closed") {
+        alarm(10);
+        const bool parent_waits = mode == "fork-stubborn" || mode == "fork-closed";
+        if (parent_waits) std::signal(SIGTERM, finish_on_term);
         int ready[2];
         if (pipe(ready) < 0) return 6;
         const pid_t child = fork();
@@ -48,6 +55,9 @@ int main(int argc, char** argv) {
         if (child == 0) {
             close(ready[0]);
             alarm(10); // external safety guard if a test regresses
+            if (mode == "fork-detached" && setsid() < 0) _exit(7);
+            if (parent_waits) std::signal(SIGTERM, SIG_IGN);
+            if (mode == "fork-closed") { close(1); close(2); }
             write_all(ready[1], "R");
             close(ready[1]);
             for (;;) pause();
@@ -57,6 +67,7 @@ int main(int argc, char** argv) {
         if (read(ready[0], &byte, 1) != 1) return 6;
         close(ready[0]);
         write_all(STDOUT_FILENO, std::to_string(child));
+        if (parent_waits) for (;;) pause();
         return 0; // descendant still holds both capture pipes
     }
     if (mode == "stdin") {
