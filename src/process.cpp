@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <stdexcept>
 #include <system_error>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -70,17 +71,32 @@ public:
     posix_spawn_file_actions_t value;
 };
 
+class Attributes {
+public:
+    Attributes() {
+        check(posix_spawnattr_init(&value), "spawn attributes init");
+    }
+    ~Attributes() { posix_spawnattr_destroy(&value); }
+    Attributes(const Attributes&) = delete;
+    Attributes& operator=(const Attributes&) = delete;
+    posix_spawnattr_t value;
+};
+
 class Child {
 public:
     explicit Child(pid_t child) : pid(child) {}
     ~Child() {
         if (pid > 0) {
+            kill(-pid, SIGKILL);
             kill(pid, SIGKILL);
             while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
         }
     }
     Child(const Child&) = delete;
     Child& operator=(const Child&) = delete;
+    void signal_group(int signal) const {
+        if (kill(-pid, signal) < 0 && errno != ESRCH) check(errno, "signal workload group");
+    }
     int wait() {
         int status = 0;
         pid_t got;
@@ -137,22 +153,37 @@ Result run(const std::vector<std::string>& argv, Options options) {
     check(posix_spawn_file_actions_adddup2(&actions.value, err.writer.get(), STDERR_FILENO), "redirect stderr");
     for (const int fd : {out.reader.get(), out.writer.get(), err.reader.get(), err.writer.get()})
         check(posix_spawn_file_actions_addclose(&actions.value, fd), "close child pipe fd");
+    Attributes attributes;
+    check(posix_spawnattr_setpgroup(&attributes.value, 0), "set workload group");
+    check(posix_spawnattr_setflags(&attributes.value, POSIX_SPAWN_SETPGROUP), "set spawn flags");
     pid_t pid = -1;
-    check(posix_spawnp(&pid, args.front(), &actions.value, nullptr, args.data(), environ), "spawn");
+    check(posix_spawnp(&pid, args.front(), &actions.value, &attributes.value, args.data(), environ), "spawn");
     Child child(pid);
+    const int descriptor = static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
+    if (descriptor < 0) check(errno, "pidfd_open (requires Linux 5.3+)");
+    Fd exited_fd(descriptor);
     out.writer.reset();
     err.writer.reset();
     Result result;
-    while (out.reader.get() >= 0 || err.reader.get() >= 0) {
-        pollfd fds[2] = {{out.reader.get(), POLLIN, 0}, {err.reader.get(), POLLIN, 0}};
+    bool exited = false;
+    while (!exited || out.reader.get() >= 0 || err.reader.get() >= 0) {
+        pollfd fds[3] = {{out.reader.get(), POLLIN, 0}, {err.reader.get(), POLLIN, 0},
+                         {exited_fd.get(), POLLIN, 0}};
         int ready;
-        do { ready = poll(fds, 2, -1); } while (ready < 0 && errno == EINTR);
+        do { ready = poll(fds, 3, -1); } while (ready < 0 && errno == EINTR);
         if (ready < 0) check(errno, "poll child output");
         for (const auto& fd : fds) {
             if ((fd.revents & POLLNVAL) != 0) check(EBADF, "invalid output fd");
         }
         if (fds[0].revents != 0) drain(out.reader, result.out, options.output_limit);
         if (fds[1].revents != 0) drain(err.reader, result.err, options.output_limit);
+        if (fds[2].revents != 0) {
+            // pidfd readability observes exit without reaping. Holding the
+            // direct child as a zombie pins its PID while we signal its group.
+            exited = true;
+            exited_fd.reset();
+            child.signal_group(SIGKILL);
+        }
     }
     const int status = child.wait();
     if (WIFEXITED(status)) result.exit_code = WEXITSTATUS(status);

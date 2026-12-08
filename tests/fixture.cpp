@@ -20,6 +20,29 @@ int main(int argc, char** argv) {
     const std::string mode = argv[1];
     if (mode == "exit" && argc == 3) return std::stoi(argv[2]);
     if (mode == "signal") { std::raise(SIGTERM); return 3; }
+    if (mode == "group") {
+        write_all(STDOUT_FILENO, std::to_string(getpid()) + ":" + std::to_string(getpgrp()));
+        return 0;
+    }
+    if (mode == "fork-holder") {
+        int ready[2];
+        if (pipe(ready) < 0) return 6;
+        const pid_t child = fork();
+        if (child < 0) return 6;
+        if (child == 0) {
+            close(ready[0]);
+            alarm(10); // external safety guard if a test regresses
+            write_all(ready[1], "R");
+            close(ready[1]);
+            for (;;) pause();
+        }
+        close(ready[1]);
+        char byte;
+        if (read(ready[0], &byte, 1) != 1) return 6;
+        close(ready[0]);
+        write_all(STDOUT_FILENO, std::to_string(child));
+        return 0; // descendant still holds both capture pipes
+    }
     if (mode == "stdin") {
         char byte;
         return read(STDIN_FILENO, &byte, 1) == 0 ? 0 : 4;

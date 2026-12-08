@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <sys/wait.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 void require(bool ok, const char* message) {
@@ -24,6 +25,20 @@ int main(int argc, char** argv) {
         require(signaled.exit_code == -1 && signaled.signal == SIGTERM, "signal status");
         require(workload::run({fixture, "stdin"}).exit_code == 0, "stdin must be EOF");
         require(workload::run({"true"}).exit_code == 0, "PATH lookup");
+        const auto group = workload::run({fixture, "group"}).out.data;
+        const auto separator = group.find(':');
+        require(separator != std::string::npos && group.substr(0, separator) == group.substr(separator + 1),
+                "child must lead its own process group");
+        // Only the test harness becomes a subreaper, allowing it to verify and
+        // reap the orphaned fixture. The library changes no process-wide policy.
+        require(prctl(PR_SET_CHILD_SUBREAPER, 1) == 0, "enable fixture adoption");
+        const auto holder = workload::run({fixture, "fork-holder"});
+        require(holder.exit_code == 0, "direct child exits normally with a pipe holder");
+        const auto descendant = static_cast<pid_t>(std::stoi(holder.out.data));
+        int descendant_status = 0;
+        require(waitpid(descendant, &descendant_status, 0) == descendant
+                    && WIFSIGNALED(descendant_status) && WTERMSIG(descendant_status) == SIGKILL,
+                "remaining process-group member killed and adopted by test harness");
         bool launch_failed = false;
         try { workload::run({"/workload-runner-nonexistent-command"}); }
         catch (const std::system_error& e) { launch_failed = e.code().value() == ENOENT; }
