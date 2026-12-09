@@ -57,7 +57,9 @@ int main(int argc, char** argv) {
         const std::string fixture = argv[1];
         require(prctl(PR_SET_CHILD_SUBREAPER, 1) == 0, "enable test-only orphan adoption");
         workload::Options options;
-        options.timeout = std::chrono::milliseconds(150);
+        // Allow instrumented fixtures to start under host contention. The
+        // property under test is cleanup after expiry, not a 150 ms launch SLA.
+        options.timeout = std::chrono::milliseconds(1000);
         options.termination_grace = std::chrono::milliseconds(60);
         options.drain_timeout = std::chrono::milliseconds(100);
 
