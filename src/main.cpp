@@ -1,4 +1,5 @@
 #include "workload/process.hpp"
+#include "workload/cgroup.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -28,6 +29,7 @@ std::string base64(std::string_view input) {
 }
 
 void usage(std::ostream& out) {
+    out << "Inspection: workload-runner --inspect-cgroup DIRECTORY\n";
     out << "Usage: workload-runner [--output-limit BYTES] [--timeout-ms MS]\n"
         << "       [--grace-ms MS] [--drain-ms MS] -- PROGRAM [ARG ...]\n"
         << "Run PROGRAM directly and emit one JSON result. stdin is /dev/null.\n"
@@ -48,6 +50,22 @@ void print_capture(const workload::Capture& capture) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "--inspect-cgroup") {
+        if (argc != 3) { usage(std::cerr); return 2; }
+        try {
+            const auto info = workload::inspect_cgroup(argv[2]);
+            std::cout << "filesystem=" << (info.cgroup_v2 ? "cgroup2" : "other")
+                      << "\ntype=" << info.type << "\navailable=";
+            for (const auto& controller : info.available) std::cout << controller << ' ';
+            std::cout << "\nenabled_for_children=";
+            for (const auto& controller : info.enabled) std::cout << controller << ' ';
+            std::cout << "\ndelegation=not_verified\nenforcement=not_implemented\n";
+            return info.cgroup_v2 ? 0 : 3;
+        } catch (const std::exception& error) {
+            std::cerr << "workload-runner: " << error.what() << '\n';
+            return 125;
+        }
+    }
     workload::Options options;
     std::vector<std::string> command;
     try {

@@ -6,6 +6,8 @@ import signal
 import subprocess
 import sys
 import unittest
+import tempfile
+from pathlib import Path
 
 RUNNER, FIXTURE = sys.argv[1:3]
 sys.argv = sys.argv[:1]
@@ -16,6 +18,21 @@ def invoke(*args):
 
 
 class CliTests(unittest.TestCase):
+    def test_cgroup_inspection_does_not_trust_plain_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, value in (("cgroup.controllers", "cpu memory pids\n"),
+                                ("cgroup.subtree_control", "\n"), ("cgroup.type", "domain\n")):
+                (root / name).write_text(value)
+            before = {p.name: p.read_bytes() for p in root.iterdir()}
+            process = invoke("--inspect-cgroup", directory)
+            self.assertEqual(process.returncode, 3)
+            self.assertIn(b"filesystem=other", process.stdout)
+            self.assertIn(b"delegation=not_verified", process.stdout)
+            self.assertEqual(before, {p.name: p.read_bytes() for p in root.iterdir()})
+        self.assertEqual(invoke("--inspect-cgroup").returncode, 2)
+        self.assertEqual(invoke("--inspect-cgroup", directory).returncode, 125)
+
     def result(self, process):
         self.assertEqual(process.stderr, b"")
         return json.loads(process.stdout)
