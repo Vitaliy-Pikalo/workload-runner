@@ -88,6 +88,19 @@ budgets are not hard real-time guarantees. See [the design](docs/design.md).
 
 ## Roadmap
 
+The read-only prerequisite inspector is available:
+
+```sh
+./build/workload-runner --inspect-cgroup /sys/fs/cgroup
+./build/workload-runner --inspect-cgroup /sys/fs/cgroup/init.scope
+```
+
+It reports the actual filesystem identity, group type, available controllers and
+controllers enabled for children. Exit 0 means cgroup-v2 metadata was inspected;
+3 means the selected metadata directory is not on cgroup v2; 125 means inspection
+failed. It always reports delegation as unverified and enforcement as unimplemented.
+It does not modify controllers, membership or ownership. See [the cgroup plan](docs/cgroups.md).
+
 1. **Implemented:** process launch and exit status.
 2. **Implemented:** concurrent output capture with a retention limit per stream.
 3. **Implemented:** CLI with structured results and execution regression tests.

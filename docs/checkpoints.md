@@ -78,6 +78,15 @@ output, then check that the runner captures the complete stderr stream.
 
 ## The remaining project plan
 
+December 9 prerequisite increment: `5937d37` defines the cgroup contract and
+20 candidate resource-control checkpoints; `d4fd26a` adds the read-only inspection
+API and metadata fixtures. The CLI now exposes `--inspect-cgroup DIRECTORY`.
+See [the cgroup walkthrough](cgroups.md) for observed host state and limitations.
+All four local CTest suites passed in Debug, Release and ASan/UBSan builds.
+The instrumented descendant fixture budget was increased from 150 ms to one
+second after host contention caused expiry before the fixture printed its PID;
+cleanup and escalation assertions remain in place.
+
 1. **Resource-control prerequisites:** detect cgroup v2, establish delegated
    ownership and available controllers, and return useful setup errors. Do not
    change unrelated host groups or require running arbitrary workloads as root.

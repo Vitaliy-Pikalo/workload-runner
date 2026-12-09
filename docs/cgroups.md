@@ -35,3 +35,33 @@ limits, event reporting and teardown have real kernel integration tests.
 
 These are useful candidate checkpoints, not a fixed commit quota. Today's narrow
 scope is checkpoints 1-4; later increments depend on actual delegation support.
+
+## Reading the inspection result
+
+`available` lists controllers this directory can enable for children.
+`enabled_for_children` reads the current subtree-control setting. Neither is a
+statement about the caller's authorization to change it. An empty enabled list is
+valid. A hierarchy root has no cgroup.type; the inspector identifies that special
+case at a real cgroup2 filesystem boundary and reports `type=root`.
+
+Metadata fixtures exercise malformed, duplicate, missing and empty values, and
+prove a plain directory with convincing filenames does not become a cgroup.
+These are parser tests, not resource-enforcement tests. The CLI fixture also checks
+that inspection leaves its input files unchanged.
+
+## Environment observed December 9, 2026
+
+Ubuntu WSL reported cgroup2fs with available controllers cpuset, cpu, io, memory,
+hugetlb, pids and rdma. The hierarchy had cpu, memory and pids enabled for children.
+The current process belonged to `/init.scope` and ran as root. This is not evidence
+of an ordinary user's delegated subtree. No host processes or controller settings
+were changed. Future resource tests must use an explicitly owned, disposable
+subtree rather than treating access to the hierarchy root as delegation.
+
+Reference: https://docs.kernel.org/admin-guide/cgroup-v2.html
+
+## Next exercise
+
+Compare inspection of the hierarchy root and `/init.scope`. Explain why available
+and enabled controllers differ, and why a successful read cannot prove write
+authorization. Next implement explicit delegation checks before creating a group.
