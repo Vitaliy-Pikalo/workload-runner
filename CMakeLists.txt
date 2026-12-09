@@ -18,7 +18,7 @@ endif()
 
 include(CTest)
 
-add_library(workload src/process.cpp)
+add_library(workload src/process.cpp src/cgroup.cpp)
 target_include_directories(workload PUBLIC include)
 target_compile_definitions(workload PRIVATE _GNU_SOURCE)
 
@@ -26,6 +26,10 @@ add_executable(workload-runner src/main.cpp)
 target_link_libraries(workload-runner PRIVATE workload)
 
 if(BUILD_TESTING)
+  add_executable(cgroup-tests tests/cgroup_tests.cpp)
+  target_link_libraries(cgroup-tests PRIVATE workload)
+  add_test(NAME cgroup COMMAND cgroup-tests)
+  set_tests_properties(cgroup PROPERTIES TIMEOUT 10)
   add_executable(workload-fixture tests/fixture.cpp)
   add_executable(process-tests tests/process_tests.cpp)
   target_link_libraries(process-tests PRIVATE workload)
